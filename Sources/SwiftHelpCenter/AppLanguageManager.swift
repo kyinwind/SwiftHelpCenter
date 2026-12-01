@@ -51,11 +51,7 @@ public enum SHCLocalization {
     /// 默认存储 key。调用方可以在 `configure` 时传入自己的 key，避免不同产品互相污染。
     public static let defaultStorageKey = "SHCAppLanguagePreference"
 
-    /// 这些值会被 App 和扩展共同访问，因此使用 `nonisolated(unsafe)` 避免引入 MainActor 约束。
-    /// 调用方应在 App 启动早期完成配置，之后只通过公开 API 读写语言偏好。
-    nonisolated(unsafe) private static var userDefaults: UserDefaults = .standard
-    nonisolated(unsafe) private static var storageKey: String = defaultStorageKey
-    nonisolated(unsafe) private static var defaultBundle: Bundle = .main
+    private static let runtime = SHCLocalizationRuntime()
 
     /// 配置本地化运行时。
     ///
@@ -67,9 +63,7 @@ public enum SHCLocalization {
         storageKey: String = defaultStorageKey,
         defaultBundle: Bundle = .main
     ) {
-        self.userDefaults = userDefaults
-        self.storageKey = storageKey
-        self.defaultBundle = defaultBundle
+        runtime.configure(userDefaults: userDefaults, storageKey: storageKey, defaultBundle: defaultBundle)
     }
 
     /// 使用 App Group 配置存储，适合主 App 与 FinderSync / Share Extension 共用语言设置。
@@ -92,20 +86,8 @@ public enum SHCLocalization {
     ///
     /// FinderSync、AppKit 弹窗等非 SwiftUI 场景可以直接读取这里，再通过 `localizedString` 查表。
     public static var selectedLanguage: SHCAppLanguagePreference {
-        get {
-            SHCLocalizationDiagnostics.measure("language.defaults") {
-                guard
-                    let rawValue = userDefaults.string(forKey: storageKey),
-                    let language = SHCAppLanguagePreference(rawValue: rawValue)
-                else {
-                    return .system
-                }
-                return language
-            }
-        }
-        set {
-            userDefaults.set(newValue.rawValue, forKey: storageKey)
-        }
+        get { runtime.selectedLanguage }
+        set { runtime.selectedLanguage = newValue }
     }
 
     /// 当前应注入到 SwiftUI 环境中的 Locale。
@@ -122,34 +104,7 @@ public enum SHCLocalization {
         tableName: String? = nil,
         bundle: Bundle? = nil
     ) -> String {
-        SHCLocalizationDiagnostics.measure("lookup.total") {
-            let sourceBundle = bundle ?? defaultBundle
-            let table = tableName ?? "Localizable"
-
-            // Keep the original branch order and short-circuit behavior for baseline.
-            if let resourceName = SHCLocalizationDiagnostics.measure("language.resourceName", { selectedLanguage.resourceName }),
-               let path = SHCLocalizationDiagnostics.measure("resource.lprojPath", { sourceBundle.path(forResource: resourceName, ofType: "lproj") }),
-               let localizedBundle = SHCLocalizationDiagnostics.measure("resource.bundleInit", { Bundle(path: path) }) {
-                SHCLocalizationDiagnostics.count("branch.localizedBundle")
-                return SHCLocalizationDiagnostics.measure("lookup.localizedBundle") {
-                    localizedBundle.localizedString(forKey: key, value: nil, table: tableName)
-                }
-            }
-
-            if let resourceName = SHCLocalizationDiagnostics.measure("language.resourceName", { selectedLanguage.resourceName }),
-               let stringsPath = SHCLocalizationDiagnostics.measure("resource.stringsPath", {
-                   sourceBundle.path(forResource: table, ofType: "strings", inDirectory: "\(resourceName).lproj")
-               }),
-               let dict = SHCLocalizationDiagnostics.measure("resource.stringsParse", { NSDictionary(contentsOfFile: stringsPath) as? [String: String] }) {
-                SHCLocalizationDiagnostics.count("branch.stringsDictionary")
-                return SHCLocalizationDiagnostics.measure("lookup.stringsDictionary") { dict[key] ?? key }
-            }
-
-            SHCLocalizationDiagnostics.count("branch.standardBundle")
-            return SHCLocalizationDiagnostics.measure("lookup.standardBundle") {
-                sourceBundle.localizedString(forKey: key, value: nil, table: tableName)
-            }
-        }
+        runtime.localizedString(key, tableName: tableName, bundle: bundle)
     }
 
     /// `String(format:)` 版本的本地化查表，适合带 `%@`、`%d` 等占位符的文案。
@@ -159,14 +114,7 @@ public enum SHCLocalization {
         bundle: Bundle? = nil,
         arguments: [CVarArg]
     ) -> String {
-        SHCLocalizationDiagnostics.measure("format.total") {
-            SHCLocalizationDiagnostics.count(arguments.isEmpty ? "format.noArguments" : "format.withArguments")
-            let format = localizedString(key, tableName: tableName, bundle: bundle)
-            let formattingLocale = SHCLocalizationDiagnostics.measure("language.formatLocale") { locale }
-            return SHCLocalizationDiagnostics.measure("format.stringFormat") {
-                String(format: format, locale: formattingLocale, arguments: arguments)
-            }
-        }
+        runtime.localizedFormat(key, tableName: tableName, bundle: bundle, arguments: arguments)
     }
 }
 
