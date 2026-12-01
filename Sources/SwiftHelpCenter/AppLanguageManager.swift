@@ -93,13 +93,15 @@ public enum SHCLocalization {
     /// FinderSync、AppKit 弹窗等非 SwiftUI 场景可以直接读取这里，再通过 `localizedString` 查表。
     public static var selectedLanguage: SHCAppLanguagePreference {
         get {
-            guard
-                let rawValue = userDefaults.string(forKey: storageKey),
-                let language = SHCAppLanguagePreference(rawValue: rawValue)
-            else {
-                return .system
+            SHCLocalizationDiagnostics.measure("language.defaults") {
+                guard
+                    let rawValue = userDefaults.string(forKey: storageKey),
+                    let language = SHCAppLanguagePreference(rawValue: rawValue)
+                else {
+                    return .system
+                }
+                return language
             }
-            return language
         }
         set {
             userDefaults.set(newValue.rawValue, forKey: storageKey)
@@ -120,25 +122,34 @@ public enum SHCLocalization {
         tableName: String? = nil,
         bundle: Bundle? = nil
     ) -> String {
-        let sourceBundle = bundle ?? defaultBundle
-        let table = tableName ?? "Localizable"
+        SHCLocalizationDiagnostics.measure("lookup.total") {
+            let sourceBundle = bundle ?? defaultBundle
+            let table = tableName ?? "Localizable"
 
-        // 1. 尝试通过 lproj Bundle 查表
-        if let resourceName = selectedLanguage.resourceName,
-           let path = sourceBundle.path(forResource: resourceName, ofType: "lproj"),
-           let localizedBundle = Bundle(path: path) {
-            return localizedBundle.localizedString(forKey: key, value: nil, table: tableName)
+            // Keep the original branch order and short-circuit behavior for baseline.
+            if let resourceName = SHCLocalizationDiagnostics.measure("language.resourceName", { selectedLanguage.resourceName }),
+               let path = SHCLocalizationDiagnostics.measure("resource.lprojPath", { sourceBundle.path(forResource: resourceName, ofType: "lproj") }),
+               let localizedBundle = SHCLocalizationDiagnostics.measure("resource.bundleInit", { Bundle(path: path) }) {
+                SHCLocalizationDiagnostics.count("branch.localizedBundle")
+                return SHCLocalizationDiagnostics.measure("lookup.localizedBundle") {
+                    localizedBundle.localizedString(forKey: key, value: nil, table: tableName)
+                }
+            }
+
+            if let resourceName = SHCLocalizationDiagnostics.measure("language.resourceName", { selectedLanguage.resourceName }),
+               let stringsPath = SHCLocalizationDiagnostics.measure("resource.stringsPath", {
+                   sourceBundle.path(forResource: table, ofType: "strings", inDirectory: "\(resourceName).lproj")
+               }),
+               let dict = SHCLocalizationDiagnostics.measure("resource.stringsParse", { NSDictionary(contentsOfFile: stringsPath) as? [String: String] }) {
+                SHCLocalizationDiagnostics.count("branch.stringsDictionary")
+                return SHCLocalizationDiagnostics.measure("lookup.stringsDictionary") { dict[key] ?? key }
+            }
+
+            SHCLocalizationDiagnostics.count("branch.standardBundle")
+            return SHCLocalizationDiagnostics.measure("lookup.standardBundle") {
+                sourceBundle.localizedString(forKey: key, value: nil, table: tableName)
+            }
         }
-
-        // 2. Fallback: 直接加载 .strings 文件（应对 SPM / Preview 下 lproj 不可达的情况）
-        if let resourceName = selectedLanguage.resourceName,
-           let stringsPath = sourceBundle.path(forResource: table, ofType: "strings", inDirectory: "\(resourceName).lproj"),
-           let dict = NSDictionary(contentsOfFile: stringsPath) as? [String: String] {
-            return dict[key] ?? key
-        }
-
-        // 3. 最终回退：标准 Bundle 查表
-        return sourceBundle.localizedString(forKey: key, value: nil, table: tableName)
     }
 
     /// `String(format:)` 版本的本地化查表，适合带 `%@`、`%d` 等占位符的文案。
@@ -148,8 +159,14 @@ public enum SHCLocalization {
         bundle: Bundle? = nil,
         arguments: [CVarArg]
     ) -> String {
-        let format = localizedString(key, tableName: tableName, bundle: bundle)
-        return String(format: format, locale: locale, arguments: arguments)
+        SHCLocalizationDiagnostics.measure("format.total") {
+            SHCLocalizationDiagnostics.count(arguments.isEmpty ? "format.noArguments" : "format.withArguments")
+            let format = localizedString(key, tableName: tableName, bundle: bundle)
+            let formattingLocale = SHCLocalizationDiagnostics.measure("language.formatLocale") { locale }
+            return SHCLocalizationDiagnostics.measure("format.stringFormat") {
+                String(format: format, locale: formattingLocale, arguments: arguments)
+            }
+        }
     }
 }
 
